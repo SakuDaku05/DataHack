@@ -6,11 +6,11 @@ Start with `docs/architecture.html` (one picture), then `docs/DECISIONS_EXPLAINE
 
 ## What it does
 1. A daily file `my_bank_DDMMYYYYhhmmss.csv` lands in the source bucket. It holds seven sections (`HEADER|...`, `DATA|...`, `TRAILER|...`).
-2. A job with a file-arrival trigger runs the pipeline.
+2. A file-arrival job runs two ordered tasks: `run_pricing_pipeline`, then `alert_parent_wait`. The alert task fails when a new or expired parent wait is detected so the configured job failure notification is sent.
 3. **Bronze** keeps every line as delivered (all text), picks columns by header name, and compares row counts with each trailer.
 4. **Silver** types and validates. Bad rows go to `silver.quarantine` with the rule that failed. Customers, accounts and tariff rates keep full history (SCD Type 2), ordered by `last_updated`, never by arrival.
 5. **Gold** prices each account on each date using the customer, account and rate versions that were in force that day, and records which rule won and why. Five report tables and a dashboard sit on top.
-6. **Controls** (`gold.recon_checks`) stop the run if rows go missing between layers.
+6. **Controls** (`gold.recon_checks`) use `dp.expect_or_fail` for FAIL-severity checks, so a failed check is configured to fail the pipeline update. The recorded test runs had zero failing checks; the failure path has not been deliberately exercised.
 
 ## Layout
 | Path | What |
@@ -20,7 +20,8 @@ Start with `docs/architecture.html` (one picture), then `docs/DECISIONS_EXPLAINE
 | `src/pricing_etl/utilities/dq.py` | Shared column helpers (validation flags, keys, active-at test) |
 | `src/dashboards/pricing.lvdash.json` | Dashboard definition |
 | `tests/acceptance_checks.sql` | 22 known facts about the delivered data; every row must pass |
-| `src/sql/` | Alert query used by the job's second task |
+| `tests/run_stats_and_cost.sql` | Pipeline event-log duration and billing usage queries (replace the placeholder with the test pipeline ID) |
+| `src/sql/alert_parent_wait.sql` | Alert query used by the job's second task, `alert_parent_wait` |
 | `docs/` | Profile, assumptions, panel questions, decision log, build tracker, architecture |
 | `data/raw/` | Copies of the three sample files |
 
@@ -33,11 +34,11 @@ Prerequisites: Databricks CLI, a profile for the workspace, the source bucket co
 # the failure-email address is not stored in git; set it for this shell only
 export BUNDLE_VAR_alert_email=<address>        # PowerShell: $env:BUNDLE_VAR_alert_email="<address>"
 
-databricks bundle validate --strict -t dev
-databricks bundle deploy -t dev
-databricks bundle run pricing_etl -t dev --validate-only   # dry run
-databricks bundle run pricing_etl -t dev                   # real run
-databricks experimental aitools tools query --warehouse <id> --file tests/acceptance_checks.sql
+# Use the isolated test target for validation and test runs; never full-refresh dev.
+databricks bundle validate --strict -t test
+databricks bundle deploy -t test
+databricks bundle run pricing_etl -t test
+databricks experimental aitools tools query --warehouse <test-warehouse-id> --file tests/acceptance_checks.sql
 ```
 
 ## Settings (bundle variables, passed to the pipeline)
@@ -53,7 +54,7 @@ databricks experimental aitools tools query --warehouse <id> --file tests/accept
 | `warehouse_id` | starter warehouse | Runs the dashboard queries and the alert task |
 
 ## Status and limits (honest list)
-- Verified on the three delivered files: all 14 reconciliation checks and the 22 acceptance checks pass.
-- **Not yet tested:** the file-arrival trigger firing on a new file, failure email delivery (the alert query was shown to fail when forced), the replay test (same day delivered twice), schema changes (renamed or removed column), and a real account-before-customer file.
+- Recorded test-target results: all 14 reconciliation checks and 22 acceptance checks pass; the replay and file-arrival tests passed. The 8 FAIL-severity checks had no failures in those runs, so their failure path remains untested.
+- **Not yet verified:** failure-email receipt in the inbox, expiry and late-parent resolution, and schema-change tests (renamed, removed, or reordered columns).
 - The dashboard is deployed but its rendering has not been checked by eye.
 - Business rules the brief left open use the defaults in `docs/ASSUMPTIONS.md` until the panel answers `docs/PANEL_QUESTIONS.md`.

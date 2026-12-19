@@ -4,7 +4,7 @@ Written so any team member can answer "why did you do it that way?" in plain Eng
 Technical record: `DECISION_LOG.md` (D-numbers). Business rules: `ASSUMPTIONS.md` (A-numbers). Questions for the panel: `PANEL_QUESTIONS.md` (Q-numbers).
 
 ## 1. The pipeline in one paragraph
-A bank sends one file a day. Each file holds seven sections (customers, three kinds of account, products, interest rates, eligibility rules), and each section ends with a line saying how many rows it should have. A new file landing in the bucket starts a job. The job runs one pipeline. **Bronze** keeps every line exactly as delivered and checks the row counts. **Silver** cleans and checks each row, sets aside the bad ones with a reason, and keeps the full history of customers, accounts and rates. **Gold** works out, for every account on every date, which rule applies and what rate follows, then builds the five reports. **Controls** compare the layers and stop the run if rows have gone missing. A dashboard reads gold.
+A bank sends one file a day. Each file holds seven sections (customers, three kinds of account, products, interest rates, eligibility rules), and each section ends with a line saying how many rows it should have. A new file landing in the bucket starts a job with two ordered tasks: `run_pricing_pipeline`, then `alert_parent_wait`. The second task deliberately fails when a new or expired parent wait is found, which triggers the configured job failure notification. **Bronze** keeps every line exactly as delivered and checks the row counts. **Silver** cleans and checks each row, sets aside the bad ones with a reason, and keeps the full history of customers, accounts and rates. **Gold** works out, for every account on every date, which rule applies and what rate follows, then builds the five reports. **Controls** compare the layers; FAIL-severity checks use `dp.expect_or_fail` to fail a pipeline update when a check fails. A dashboard reads gold.
 
 | Stage | Where in the code | What it does in plain English |
 |---|---|---|
@@ -12,7 +12,7 @@ A bank sends one file a day. Each file holds seven sections (customers, three ki
 | Bronze | `01`-`03` in `src/pricing_etl/transformations/` | Keeps each line as sent, splits it into sections by header name, counts rows against the trailers, checks the column names |
 | Silver | `04`-`07b` | Types and validates, quarantines bad rows, keeps history (SCD2), logs what each row did, tracks accounts waiting for a customer |
 | Gold | `08`-`10` | Dimensions, daily pricing (`fact_daily_pricing`), the five reports |
-| Controls | `11_controls.py`, `tests/acceptance_checks.sql` | 14 checks (8 stop the run) and 22 known-answer checks |
+| Controls | `11_controls.py`, `tests/acceptance_checks.sql` | 14 checks (8 FAIL, 6 WARN) and 22 known-answer checks; recorded test runs passed all checks, so the FAIL path is not yet exercised |
 | Serve | `src/dashboards/pricing.lvdash.json` | Two-page dashboard: pricing, data quality |
 
 ## 2. What the data told us, and what we did about it
@@ -47,13 +47,13 @@ A bank sends one file a day. Each file holds seven sections (customers, three ki
 
 **What if files arrive out of order?** Customer and account history is ordered by `last_updated`, so a late older file slots into history without overwriting newer data. The pricing tables recompute from history, so earlier dates are restated; whether restating is allowed is a panel question.
 
-**What if an account arrives before its customer?** In the baseline file that is a certain orphan, rejected at once. In a later file the customer may just be late: the account is kept, priced at the standard rate, and listed in `silver.parent_wait`. If the customer arrives it resolves itself. If three batch dates pass (a setting) with no customer, it is marked expired, appears in quarantine, and a job task fails so the failure email goes out. The clock counts batch dates, not wall-clock days, so a replay gives the same answer. Trade-off: for up to three batch dates an account may be priced at the standard rate when it deserved a preferential one; the alternative, holding it unpriced, leaves a gap in interest. This path has no test data in the delivered files; it is tested only by the logic, not by a real late file.
+**What if an account arrives before its customer?** In the baseline file that is a certain orphan, rejected at once. In a later file the customer may just be late: the account is kept, priced at the standard rate, and listed in `silver.parent_wait`. If the customer arrives it resolves itself. If three batch dates pass (a setting) with no customer, it is marked expired, appears in quarantine, and `alert_parent_wait` fails the job so the failure email can go out. The clock counts batch dates, not wall-clock days, so a replay gives the same answer. Trade-off: for up to three batch dates an account may be priced at the standard rate when it deserved a preferential one; the alternative, holding it unpriced, leaves a gap in interest. The test-target first-detection scenario was exercised; expiry and late-parent resolution remain untested.
 
 **Why read each file whole and not line by line?** The sections can only be told apart by line order, so a single ordered pass is the simplest correct approach. It is safe at this size (885 lines) and the daily files are small. The risk is a huge baseline file sitting in one task. The scaling path is to split the file into one file per section first, or ask the sender to put the entity name on each line.
 
 **Why is the daily pricing table recomputed and not incremental?** Pricing depends on time as well as data: a birthday or a rate change reprices accounts with no new row. The changed set is therefore customers changed, accounts changed, accounts on changed rates and anyone crossing the age line. That is doable but is a redesign. At 275 accounts it costs seconds. At millions of accounts we would cluster by date and recompute only affected dates.
 
-**Why reject, flag, or fail?** A bad row that cannot be trusted (impossible date, unknown product) is set aside with its reason. A missing optional field (contact) is flagged and kept. A problem that makes the whole run untrustworthy (rows missing between layers, a column removed) stops the run. Dropping silently is never used.
+**Why reject, flag, or fail?** A bad row that cannot be trusted (impossible date, unknown product) is set aside with its reason. A missing optional field (contact) is flagged and kept. A problem that makes the whole run untrustworthy (rows missing between layers, a required column removed) is covered by a FAIL-severity check using `dp.expect_or_fail`, which is configured to fail the pipeline update. The recorded runs had zero failed checks; we have not deliberately triggered this failure path. Dropping silently is never used.
 
 **Why SCD Type 2, and for what?** Customers, accounts and rates change and the questions are historical ("what was the rate on Day 1?"). Products and eligibility arrive once and have no history in the data, so they are current-only. Contact changes do not open a version because contact does not affect pricing.
 
@@ -70,8 +70,6 @@ A bank sends one file a day. Each file holds seven sections (customers, three ki
 **What would break first at 100 times the volume?** The whole-file read of the baseline, then the daily pricing table (one row per account per date), then the audit tables that read all history. We know the fixes; we have not built them.
 
 ## 4. What we have not tested (say this out loud)
-- The file-arrival trigger firing on a new file, and failure email delivery on Free Edition. The alert task's SQL was shown to fail when forced, so the job will fail on a real expired account; the email is the untested part.
-- Replaying Day 1 under a new file name; a renamed or removed column.
-- A real child-before-parent file (the delivered data has none).
-- How gold refreshes when a new file arrives (we only saw a run with no new data).
+- Failure-email delivery to an inbox. In the recorded late-parent test, `alert_parent_wait` failed on purpose at first detection, but inbox receipt was not confirmed. This is a job-task failure, separate from the unexercised FAIL-severity reconciliation path.
+- Expiry and late-parent resolution; schema changes (renamed, removed, or reordered columns).
 - The dashboard's appearance (its queries were run, not viewed).

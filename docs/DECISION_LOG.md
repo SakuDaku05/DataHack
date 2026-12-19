@@ -221,3 +221,10 @@ Rule priority, loans, deceased customers, negative rate differences, missing rat
 - Test: Day 0 plus a Day 1 file without customer C00251 (their three accounts kept), test pipeline fully refreshed first.
 - Result: all three accounts are PENDING in `silver.parent_wait`; the savings and loan accounts are priced at the standard rate with status `NO_CUSTOMER_VERSION`; 0 stop-the-run checks fail; the warning check `every_priced_account_has_a_customer_version` fires as designed. The file arrival started the job by itself: the pipeline task succeeded and `alert_parent_wait` failed on purpose ("NEW WAITING ACCOUNT: 3 account(s)..."), which is what sends the failure email.
 - Not confirmed: that the email reached an inbox. Expiry and resolve runs not run yet.
+
+### D50. Test-target operations queries
+- **Context:** Per-run duration and pipeline compute usage were identified as useful operational metrics in D27, but the queries were not yet saved.
+- **Decision:** Add a test-target query file using the Lakeflow pipeline event log for update status and duration, and `system.billing.usage` joined to `system.billing.list_prices` for DBUs and estimated public list-price cost.
+- **Rejected:** Treating DBUs or list-price estimates as the final billed amount; the query labels its cost as an estimate.
+- **Cost:** The file needs the test pipeline ID and billing rows can arrive with delay.
+- **Status:** Query saved in `tests/run_stats_and_cost.sql`; not run because the project test workspace login has not completed.

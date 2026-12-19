@@ -1,0 +1,9 @@
+resources:
+  dashboards:
+    pricing_dashboard:
+      display_name: Interest rate pricing [${bundle.target}]
+      file_path: ../src/dashboards/pricing.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      # Dataset queries use bare table names (fact_daily_pricing, ...), resolved in this catalog and schema.
+      dataset_catalog: ${var.catalog}
+      dataset_schema: gold

@@ -1,0 +1,49 @@
+resources:
+  jobs:
+    pricing_job:
+      name: interest-rate-pricing-job-${bundle.target}
+      description: Runs the pricing pipeline whenever a new daily bank file lands in the source bucket.
+      tags:
+        aidevkit_project: ai-dev-kit
+
+      # STANDARD: nothing here is time-critical (a daily file), so we choose the cheaper start-up profile.
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+
+      # Event-driven ingestion: a new file in the bucket starts a run. No clock schedule to maintain.
+      trigger:
+        pause_status: UNPAUSED
+        file_arrival:
+          url: ${var.source_path}
+          # Debounce: wait after the last new file so a burst of files is ONE run,
+          # and never start two runs closer together than the minimum gap (defaults 300 s and 600 s).
+          wait_after_last_change_seconds: ${var.trigger_wait_seconds}
+          min_time_between_triggers_seconds: ${var.trigger_min_gap_seconds}
+
+      # The address comes from the BUNDLE_VAR_alert_email environment variable; it is never stored in git.
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+
+      tasks:
+        - task_key: run_pricing_pipeline
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.pricing_etl.id}
+          # A transient failure (cluster start, storage blip) is retried before anyone is alerted.
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          retry_on_timeout: false
+          timeout_seconds: 3600
+        # Alert task: runs after the pipeline. Fails when an account first starts waiting for its customer
+        # (one email at first detection) and again when it expires (A23).
+        - task_key: alert_parent_wait
+          depends_on:
+            - task_key: run_pricing_pipeline
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ../src/sql/alert_parent_wait.sql
+            parameters:
+              catalog: ${var.catalog}
+          max_retries: 0
+          timeout_seconds: 600

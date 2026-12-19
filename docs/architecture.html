@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relationship-Based Interest Rate Pricing - Architecture</title>
+<meta name="claude:search" content="Architecture diagram of a relationship-based interest rate pricing platform on Databricks. Day 0 full and Day 1 and Day 2 delta files land in S3, a bronze, silver and gold medallion pipeline keeps SCD Type 2 history and effective-dated rates, resolves customer eligibility to a tariff, and produces daily point-in-time pricing and KPI reports for a dashboard. Drawn as a left-to-right layered flow with a controls band for reconciliation and replay safety.">
+<style>
+  :root { color-scheme: light dark; --fg:#1b2330; --muted:#5b6678; --bg:#ffffff; --card:#f5f7fa; --line:#d9dfe7; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e8ecf2; --muted:#9aa5b8; --bg:#12161d; --card:#1a2029; --line:#2c3543; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:28px 24px 48px; background:var(--bg); color:var(--fg); font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:1320px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  figure { margin:0; }
+  figure svg { width:100%; height:auto; display:block; }
+  figcaption { color:var(--muted); font-size:13px; margin-top:8px; }
+  svg text { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; fill:currentColor; }
+  .t-title { font-size:13px; font-weight:700; letter-spacing:.04em; }
+  .t-name  { font-size:11.5px; font-weight:600; }
+  .t-small { font-size:10.5px; opacity:.78; }
+  .t-arrow { font-size:10.5px; opacity:.85; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; margin-top:26px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h3 { margin:0 0 6px; font-size:14px; }
+  .card p, .card li { margin:0; color:var(--muted); font-size:13.5px; }
+  .card ul { margin:0; padding-left:18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Relationship-Based Interest Rate Pricing - Architecture</h1>
+  <p class="sub">Draft design. Day 0 and incremental Day 1 / Day 2 files in S3, a bronze / silver / gold pipeline on Databricks with full history, and replay-safe daily pricing. Entity details are confirmed once the data arrives.</p>
+
+  <figure>
+    <svg viewBox="0 0 1310 640" role="img" aria-label="Day 0, Day 1 and Day 2 files are uploaded to S3, announced by managed SQS file events, ingested by a Lakeflow job into bronze, validated and versioned into silver with SCD Type 2 history and effective-dated rates, modelled into gold pricing facts and KPI tables, checked by a controls band, and served by a dashboard and Genie.">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+        </marker>
+      </defs>
+
+      <!-- SOURCES -->
+      <rect x="20" y="150" width="190" height="250" rx="10" fill="currentColor" fill-opacity=".04" stroke="currentColor" stroke-opacity=".5"/>
+      <text x="115" y="174" text-anchor="middle" class="t-title">SOURCE FILES</text>
+      <g>
+        <rect x="35" y="192" width="160" height="52" rx="6" fill="none" stroke="currentColor" stroke-opacity=".6"/>
+        <text x="115" y="214" text-anchor="middle" class="t-name">my_bank_16Dec...csv</text>
+        <text x="115" y="230" text-anchor="middle" class="t-small">Day 0 - 7 sections</text>
+        <rect x="35" y="260" width="160" height="52" rx="6" fill="none" stroke="currentColor" stroke-opacity=".6"/>
+        <text x="115" y="282" text-anchor="middle" class="t-name">my_bank_17Dec...csv</text>
+        <text x="115" y="298" text-anchor="middle" class="t-small">Day 1 - changes + errors</text>
+        <rect x="35" y="328" width="160" height="52" rx="6" fill="none" stroke="currentColor" stroke-opacity=".6"/>
+        <text x="115" y="350" text-anchor="middle" class="t-name">my_bank_18Dec...csv</text>
+        <text x="115" y="366" text-anchor="middle" class="t-small">Day 2 - tariff 7 arrives</text>
+      </g>
+
+      <!-- upload arrow -->
+      <line x1="210" y1="275" x2="262" y2="275" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="236" y="266" text-anchor="middle" class="t-arrow">upload</text>
+
+      <!-- S3 -->
+      <rect x="265" y="110" width="215" height="330" rx="10" fill="currentColor" fill-opacity=".04" stroke="currentColor" stroke-opacity=".5"/>
+      <text x="372" y="134" text-anchor="middle" class="t-title">AMAZON S3</text>
+      <text x="372" y="150" text-anchor="middle" class="t-small">s3://hcltech-source (ap-south-1)</text>
+      <rect x="280" y="164" width="185" height="52" rx="6" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="372" y="186" text-anchor="middle" class="t-name">Whole-day file 1</text>
+      <text x="372" y="202" text-anchor="middle" class="t-small">HEADER / DATA / TRAILER x 7</text>
+      <rect x="280" y="226" width="185" height="52" rx="6" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="372" y="248" text-anchor="middle" class="t-name">Whole-day file 2</text>
+      <text x="372" y="264" text-anchor="middle" class="t-small">read once, on arrival</text>
+      <rect x="280" y="288" width="185" height="52" rx="6" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="372" y="310" text-anchor="middle" class="t-name">Whole-day file 3</text>
+      <text x="372" y="326" text-anchor="middle" class="t-small">read once, on arrival</text>
+      <rect x="280" y="350" width="185" height="52" rx="6" fill="none" stroke="currentColor" stroke-opacity=".55" stroke-dasharray="5 4"/>
+      <text x="372" y="372" text-anchor="middle" class="t-name">ARCHIVE (optional)</text>
+      <text x="372" y="388" text-anchor="middle" class="t-small">move after retention</text>
+      <text x="372" y="418" text-anchor="middle" class="t-small">Raw files are never modified,</text>
+      <text x="372" y="432" text-anchor="middle" class="t-small">so any batch can be replayed</text>
+
+      <!-- SQS -->
+      <rect x="505" y="150" width="140" height="64" rx="8" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="575" y="176" text-anchor="middle" class="t-name">Managed SQS queue</text>
+      <text x="575" y="192" text-anchor="middle" class="t-small">UC file events (on)</text>
+      <line x1="480" y1="182" x2="503" y2="182" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="492" y="170" text-anchor="middle" class="t-arrow">new</text>
+      <text x="492" y="160" text-anchor="middle" class="t-arrow">file</text>
+
+      <!-- JOB -->
+      <rect x="505" y="285" width="140" height="120" rx="8" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="575" y="310" text-anchor="middle" class="t-name">Lakeflow Job</text>
+      <text x="575" y="328" text-anchor="middle" class="t-small">file-arrival trigger</text>
+      <text x="575" y="343" text-anchor="middle" class="t-small">serverless, STANDARD</text>
+      <text x="575" y="361" text-anchor="middle" class="t-small">retries + timeout</text>
+      <text x="575" y="376" text-anchor="middle" class="t-small">failure email alert</text>
+      <line x1="575" y1="214" x2="575" y2="283" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="583" y="252" class="t-arrow">trigger</text>
+
+      <!-- job -> pipeline -->
+      <line x1="645" y1="345" x2="676" y2="345" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="661" y="335" text-anchor="middle" class="t-arrow">run</text>
+
+      <!-- DATABRICKS BOUNDARY -->
+      <rect x="680" y="96" width="470" height="450" rx="12" fill="none" stroke="currentColor" stroke-opacity=".7" stroke-dasharray="7 5"/>
+      <text x="915" y="120" text-anchor="middle" class="t-title">DATABRICKS - UNITY CATALOG</text>
+      <text x="915" y="136" text-anchor="middle" class="t-small">interest_pricing  -  Lakeflow Spark Declarative Pipeline (serverless)</text>
+
+      <!-- BRONZE -->
+      <rect x="694" y="156" width="112" height="226" rx="8" fill="#c2793a" fill-opacity=".14" stroke="#c2793a" stroke-width="1.5"/>
+      <text x="750" y="178" text-anchor="middle" class="t-title">BRONZE</text>
+      <text x="750" y="200" text-anchor="middle" class="t-name">bronze_bank_files</text>
+      <text x="750" y="216" text-anchor="middle" class="t-small">+ records + 7 entities</text>
+      <text x="750" y="240" text-anchor="middle" class="t-small">Auto Loader (whole file)</text>
+      <text x="750" y="254" text-anchor="middle" class="t-small">incremental only</text>
+      <text x="750" y="276" text-anchor="middle" class="t-small">columns by header name</text>
+      <text x="750" y="298" text-anchor="middle" class="t-small">+ batch_id, file,</text>
+      <text x="750" y="312" text-anchor="middle" class="t-small">ingest time</text>
+      <text x="750" y="334" text-anchor="middle" class="t-small">schema + trailer checks</text>
+      <text x="750" y="348" text-anchor="middle" class="t-small">all STRING</text>
+
+      <line x1="806" y1="269" x2="846" y2="269" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="826" y="258" text-anchor="middle" class="t-arrow">validate</text>
+
+      <!-- SILVER -->
+      <rect x="848" y="156" width="140" height="226" rx="8" fill="#8d99ae" fill-opacity=".16" stroke="#8d99ae" stroke-width="1.5"/>
+      <text x="918" y="178" text-anchor="middle" class="t-title">SILVER</text>
+      <text x="918" y="200" text-anchor="middle" class="t-name">customers_scd2</text>
+      <text x="918" y="214" text-anchor="middle" class="t-small">Auto CDC - SCD Type 2</text>
+      <text x="918" y="236" text-anchor="middle" class="t-name">accounts_scd2</text>
+      <text x="918" y="250" text-anchor="middle" class="t-small">current, savings, loan</text>
+      <text x="918" y="272" text-anchor="middle" class="t-name">interest_rates_scd2</text>
+      <text x="918" y="286" text-anchor="middle" class="t-small">rate history</text>
+      <text x="918" y="308" text-anchor="middle" class="t-name">eligibility_rules</text>
+      <text x="918" y="322" text-anchor="middle" class="t-small">rules parsed from data</text>
+      <text x="918" y="344" text-anchor="middle" class="t-name">quarantine, change_log, parent_wait</text>
+      <text x="918" y="358" text-anchor="middle" class="t-small">rejected rows + reason</text>
+
+      <line x1="988" y1="269" x2="1026" y2="269" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="1007" y="258" text-anchor="middle" class="t-arrow">model</text>
+
+      <!-- GOLD -->
+      <rect x="1028" y="156" width="108" height="226" rx="8" fill="#d9a520" fill-opacity=".16" stroke="#d9a520" stroke-width="1.5"/>
+      <text x="1082" y="178" text-anchor="middle" class="t-title">GOLD</text>
+      <text x="1082" y="200" text-anchor="middle" class="t-name">fact_daily</text>
+      <text x="1082" y="214" text-anchor="middle" class="t-name">_pricing</text>
+      <text x="1082" y="230" text-anchor="middle" class="t-small">savings + loan</text>
+      <text x="1082" y="252" text-anchor="middle" class="t-name">dim_customer</text>
+      <text x="1082" y="268" text-anchor="middle" class="t-name">dim_account</text>
+      <text x="1082" y="284" text-anchor="middle" class="t-name">dim_product</text>
+      <text x="1082" y="300" text-anchor="middle" class="t-name">dim_tariff</text>
+      <text x="1082" y="316" text-anchor="middle" class="t-name">dim_date</text>
+      <text x="1082" y="338" text-anchor="middle" class="t-name">5 report tables</text>
+      <text x="1082" y="352" text-anchor="middle" class="t-small">+ projection date</text>
+
+      <!-- AUDIT BAND -->
+      <line x1="918" y1="382" x2="918" y2="406" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+      <line x1="1082" y1="382" x2="1082" y2="406" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+      <rect x="694" y="408" width="442" height="124" rx="8" fill="currentColor" fill-opacity=".05" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="915" y="430" text-anchor="middle" class="t-title">CONTROLS: RECONCILIATION, DQ AND REPLAY</text>
+      <text x="915" y="452" text-anchor="middle" class="t-name">batch audit + reconciliation</text>
+      <text x="915" y="466" text-anchor="middle" class="t-small">bronze = silver = valid + quarantined; trailers; keys; one price each</text>
+      <text x="915" y="488" text-anchor="middle" class="t-name">14 checks (8 stop the run)</text>
+      <text x="915" y="502" text-anchor="middle" class="t-small">recon_checks + acceptance_checks.sql (22 facts)</text>
+      <text x="915" y="522" text-anchor="middle" class="t-small">rules are data; thresholds and toggles are pipeline settings</text>
+
+      <!-- to serving -->
+      <line x1="1136" y1="269" x2="1176" y2="269" stroke="currentColor" stroke-width="1.6" marker-end="url(#arrow)"/>
+      <text x="1156" y="258" text-anchor="middle" class="t-arrow">SQL</text>
+
+      <!-- SERVING -->
+      <rect x="1178" y="150" width="122" height="250" rx="10" fill="currentColor" fill-opacity=".04" stroke="currentColor" stroke-opacity=".5"/>
+      <text x="1239" y="174" text-anchor="middle" class="t-title">SERVING</text>
+      <rect x="1190" y="192" width="98" height="86" rx="6" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-opacity=".6"/>
+      <text x="1239" y="218" text-anchor="middle" class="t-name">AI/BI</text>
+      <text x="1239" y="233" text-anchor="middle" class="t-name">Dashboard</text>
+      <text x="1239" y="253" text-anchor="middle" class="t-small">2 pages: pricing, quality</text>
+      <rect x="1190" y="296" width="98" height="86" rx="6" fill="none" stroke="currentColor" stroke-opacity=".55" stroke-dasharray="5 4"/>
+      <text x="1239" y="326" text-anchor="middle" class="t-name">Genie space</text>
+      <text x="1239" y="344" text-anchor="middle" class="t-small">ask in plain</text>
+      <text x="1239" y="358" text-anchor="middle" class="t-small">English (planned)</text>
+
+      <!-- DEPLOY STRIP -->
+      <rect x="20" y="578" width="1280" height="40" rx="8" fill="currentColor" fill-opacity=".05" stroke="currentColor" stroke-opacity=".4"/>
+      <text x="660" y="603" text-anchor="middle" class="t-name">One bundle deploys it all: pipeline + job + dashboard  -  dev target (prod later)  -  databricks bundle deploy  -  code in GitHub, one branch per member</text>
+    </svg>
+    <figcaption>Left to right: files land in S3, new-file events trigger the job, the pipeline moves data through bronze, silver and gold inside Unity Catalog, the controls band checks counts and replay safety, and the dashboard serves the gold tables. Dashed boxes are optional or planned.</figcaption>
+  </figure>
+
+  <section class="cards">
+    <div class="card">
+      <h3>Why whole-day files, read once</h3>
+      <p>Each file holds all seven sections for one day. Auto Loader tracks what it has read, so only the new file is processed. The file name gives the batch date, and every row keeps its file and line number so any record can be traced back.</p>
+    </div>
+    <div class="card">
+      <h3>Why SCD Type 2 and effective-dated rates</h3>
+      <p>Customers, accounts and rates change over time. Keeping every version with effective_from, effective_to and is_current lets us answer what a customer's rate was on any past date, even after Day 2 changes it.</p>
+    </div>
+    <div class="card">
+      <h3>How replay safety works</h3>
+      <ul>
+        <li>Stable business keys and a batch id on every row</li>
+        <li>A new SCD version only when a tracked value actually changes</li>
+        <li>Replay test (Day 1 delivered twice) is planned, not yet run</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Assumptions to state out loud</h3>
+      <ul>
+        <li>Highest priority number wins (the data says so; the brief does not)</li>
+        <li>Missing rate falls to the next matching rule, then the product default</li>
+        <li>Loans use the product default tariff (to be confirmed)</li>
+        <li>Balances are absent, so the cost KPI uses a stated assumption</li>
+      </ul>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+.databricks/
+.bundle/
+.env
+*.pem
+*.key
+.aws/
+__pycache__/
+.pytest_cache/
+*.pyc

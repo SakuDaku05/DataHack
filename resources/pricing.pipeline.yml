@@ -1,0 +1,27 @@
+resources:
+  pipelines:
+    pricing_etl:
+      name: interest-rate-pricing-${bundle.target}
+
+      # Default location for bronze tables. Silver and gold tables name their own
+      # schema (catalog.silver.x / catalog.gold.x) so each layer has its own schema.
+      catalog: ${var.catalog}
+      schema: bronze
+
+      root_path: ../src/pricing_etl
+      libraries:
+        - glob:
+            include: ../src/pricing_etl/transformations/**
+
+      serverless: true
+      channel: CURRENT
+      continuous: false
+
+      configuration:
+        source_path: ${var.source_path}
+        catalog: ${var.catalog}
+        projection_dates: ${var.projection_dates}
+        assumed_balance: ${var.assumed_balance}
+        rules_apply_to_loans: ${var.rules_apply_to_loans}
+        floor_at_standard: ${var.floor_at_standard}
+        parent_grace_days: ${var.parent_grace_days}

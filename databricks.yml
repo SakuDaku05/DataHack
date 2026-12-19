@@ -1,0 +1,56 @@
+bundle:
+  name: interest-rate-pricing
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds the bronze, silver and gold schemas
+    default: interest_pricing
+  source_path:
+    description: Landing location of the daily bank files (one my_bank_DDMMYYYYhhmmss.csv per batch)
+    default: s3://hcltech-source/
+  warehouse_id:
+    description: SQL warehouse that runs the dashboard queries (on Free Edition, the serverless starter warehouse)
+    default: 01a0118520174086
+  projection_dates:
+    description: Comma-separated extra dates to price for demonstrations (e.g. the age-61 flip). Flagged PROJECTION, never mixed with real batch dates.
+    default: "2027-03-17"
+  assumed_balance:
+    description: Assumed balance per account for the cost KPI (the data has no balances; see ASSUMPTIONS.md A09)
+    default: "100000"
+  rules_apply_to_loans:
+    description: Whether preferential rules also apply to loans (A10). Default false = loans use the product default tariff.
+    default: "false"
+  trigger_wait_seconds:
+    description: Debounce, seconds to wait after the last new file before the job starts (minimum 60)
+    default: "300"
+  trigger_min_gap_seconds:
+    description: Minimum seconds between two trigger-started runs (minimum 60)
+    default: "600"
+  parent_grace_days:
+    description: How many batch dates an account may wait for its customer before it is expired and alerted (A23)
+    default: "3"
+  floor_at_standard:
+    description: When true, a rule never prices below the product standard rate (A08). Default false = negative differences are applied and reported.
+    default: "false"
+  alert_email:
+    description: Address for job failure emails. No default on purpose, so it is never committed. Set the environment variable BUNDLE_VAR_alert_email before validate / deploy.
+
+targets:
+  dev:
+    default: true
+    workspace:
+      host: https://dbc-b3406662-dfc0.cloud.databricks.com
+
+  # Test copy: same code, its own catalog and its own folder in the bucket, so tests (including deliberately
+  # broken files) never touch real data. Short debounce so trigger tests are quick.
+  test:
+    workspace:
+      host: https://dbc-b3406662-dfc0.cloud.databricks.com
+    variables:
+      catalog: interest_pricing_test
+      source_path: s3://hcltech-source/test/
+      trigger_wait_seconds: "60"
+      trigger_min_gap_seconds: "60"

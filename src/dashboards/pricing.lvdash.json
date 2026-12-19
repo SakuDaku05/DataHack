@@ -1,0 +1,1355 @@
+{
+ "datasets": [
+  {
+   "name": "ds_kpi",
+   "displayName": "Headline numbers (latest batch date)",
+   "queryLines": [
+    "WITH f AS (SELECT * FROM fact_daily_pricing WHERE as_of_date = (SELECT max(as_of_date) FROM fact_daily_pricing WHERE as_of_type = 'BATCH') AND account_type = 'SAVINGS'),\n",
+    "     q AS (SELECT count(*) AS quarantined FROM interest_pricing.silver.quarantine),\n",
+    "     c AS (SELECT count(*) AS failing FROM recon_checks WHERE NOT passed),\n",
+    "     rc AS (SELECT sum(incremental_daily_cost) AS cost FROM report_preferential_cost WHERE as_of_date = (SELECT max(as_of_date) FROM fact_daily_pricing WHERE as_of_type = 'BATCH')),\n",
+    "     w AS (SELECT count(*) AS waiting FROM interest_pricing.silver.parent_wait WHERE state IN ('PENDING', 'EXPIRED'))\n",
+    "SELECT max(f.as_of_date) AS as_of_date,\n",
+    "       count(*) AS savings_accounts,\n",
+    "       sum(CASE WHEN f.winning_rule_id IS NOT NULL THEN 1 ELSE 0 END) AS on_preferential_rate,\n",
+    "       round(avg(f.default_rate), 3) AS avg_standard_rate,\n",
+    "       round(avg(f.applied_rate), 3) AS avg_applied_rate,\n",
+    "       max(rc.cost) AS incremental_daily_cost,\n",
+    "       max(w.waiting) AS accounts_waiting_for_customer,\n",
+    "       max(q.quarantined) AS quarantined_rows,\n",
+    "       max(c.failing) AS failing_checks\n",
+    "FROM f CROSS JOIN q CROSS JOIN c CROSS JOIN rc CROSS JOIN w\n"
+   ]
+  },
+  {
+   "name": "ds_rates",
+   "displayName": "Average rate by date",
+   "queryLines": [
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END AS pricing_date, 'Standard rate' AS rate_type, round(avg(default_rate), 3) AS avg_rate\n",
+    "FROM fact_daily_pricing WHERE account_type = 'SAVINGS' GROUP BY as_of_date, as_of_type\n",
+    "UNION ALL\n",
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END, 'Applied rate', round(avg(applied_rate), 3)\n",
+    "FROM fact_daily_pricing WHERE account_type = 'SAVINGS' GROUP BY as_of_date, as_of_type\n",
+    "ORDER BY pricing_date, rate_type\n"
+   ]
+  },
+  {
+   "name": "ds_tariff",
+   "displayName": "Savings accounts by applied tariff",
+   "queryLines": [
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END AS pricing_date, concat('Tariff ', applied_tariff) AS tariff, count(*) AS accounts\n",
+    "FROM fact_daily_pricing WHERE account_type = 'SAVINGS' GROUP BY as_of_date, as_of_type, applied_tariff\n",
+    "ORDER BY pricing_date, tariff\n"
+   ]
+  },
+  {
+   "name": "ds_status",
+   "displayName": "Why each account got its rate",
+   "queryLines": [
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END AS pricing_date, pricing_status, count(*) AS accounts\n",
+    "FROM fact_daily_pricing GROUP BY as_of_date, as_of_type, pricing_status ORDER BY pricing_date, pricing_status\n"
+   ]
+  },
+  {
+   "name": "ds_cost",
+   "displayName": "Preferential pricing cost",
+   "queryLines": [
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END AS pricing_date, concat('Tariff ', applied_tariff) AS tariff, incremental_daily_cost,\n",
+    "       extra_cost_where_paid_more, saving_where_paid_less, rolling_30_day_incremental_cost\n",
+    "FROM report_preferential_cost ORDER BY as_of_date, applied_tariff\n"
+   ]
+  },
+  {
+   "name": "ds_loans",
+   "displayName": "Loan interest by product",
+   "queryLines": [
+    "SELECT CASE WHEN as_of_type = 'PROJECTION' THEN concat(CAST(as_of_date AS STRING), ' (projection)') ELSE CAST(as_of_date AS STRING) END AS pricing_date, prod_id, product_name, count(*) AS active_loans,\n",
+    "       round(avg(effective_interest_rate), 4) AS avg_interest_rate,\n",
+    "       round(sum(daily_interest_at_assumed_balance), 2) AS daily_interest_at_assumed_balance\n",
+    "FROM report_daily_loan_interest GROUP BY as_of_date, as_of_type, prod_id, product_name ORDER BY as_of_date, prod_id\n"
+   ]
+  },
+  {
+   "name": "ds_acq",
+   "displayName": "New customers, last 30 days",
+   "queryLines": [
+    "SELECT CAST(as_of_date AS STRING) AS day, new_customers, rolling_30_day_new_customers\n",
+    "FROM report_customer_acquisition\n",
+    "WHERE as_of_date > date_sub((SELECT max(as_of_date) FROM report_customer_acquisition), 30) ORDER BY as_of_date\n"
+   ]
+  },
+  {
+   "name": "ds_wait",
+   "displayName": "Accounts waiting for their customer",
+   "queryLines": [
+    "SELECT state, acc_id, cust_id, first_seen_batch, waited_batch_days, grace_days\n",
+    "FROM interest_pricing.silver.parent_wait ORDER BY state, acc_id\n"
+   ]
+  },
+  {
+   "name": "ds_checks",
+   "displayName": "Reconciliation checks",
+   "queryLines": [
+    "SELECT severity, check_name, expected, actual, passed, detail FROM recon_checks ORDER BY passed, severity, check_name\n"
+   ]
+  },
+  {
+   "name": "ds_recon",
+   "displayName": "Row counts by layer",
+   "queryLines": [
+    "SELECT entity, sum(bronze_rows) AS bronze_rows, sum(silver_rows) AS silver_rows, sum(valid_rows) AS valid_rows,\n",
+    "       sum(quarantined_rows) AS quarantined_rows\n",
+    "FROM recon_daily GROUP BY entity ORDER BY entity\n"
+   ]
+  },
+  {
+   "name": "ds_quarantine",
+   "displayName": "Quarantined rows",
+   "queryLines": [
+    "SELECT entity, business_key, quarantine_reason, batch_date, source_file, line_no\n",
+    "FROM interest_pricing.silver.quarantine ORDER BY entity, business_key\n"
+   ]
+  },
+  {
+   "name": "ds_changes",
+   "displayName": "Change log summary",
+   "queryLines": [
+    "SELECT entity, change_type, count(*) AS rows_count\n",
+    "FROM interest_pricing.silver.change_log GROUP BY entity, change_type ORDER BY entity, change_type\n"
+   ]
+  }
+ ],
+ "pages": [
+  {
+   "name": "pricing",
+   "displayName": "Pricing",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "header",
+      "multilineTextboxSpec": {
+       "lines": [
+        "# Relationship-based interest rate pricing\n",
+        "\n",
+        "Each account is priced on every batch date from the customer's relationship (age, marital status, number of products) using the eligibility rules in the data. The last bar in each chart, marked projection, is a what-if date (a customer turns 61), not delivered data. Costs use an assumed balance per account (a pipeline setting) because the data has no balances.\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-accts",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(savings_accounts)",
+           "expression": "MAX(`savings_accounts`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(savings_accounts)",
+         "displayName": "Active savings accounts",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Active savings accounts",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-pref",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(on_preferential_rate)",
+           "expression": "MAX(`on_preferential_rate`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(on_preferential_rate)",
+         "displayName": "On a rule-based rate",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "On a rule-based rate",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 2,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-std",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(avg_standard_rate)",
+           "expression": "MAX(`avg_standard_rate`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(avg_standard_rate)",
+         "displayName": "Avg standard rate %",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 3
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Avg standard rate %",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 4,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-app",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(avg_applied_rate)",
+           "expression": "MAX(`avg_applied_rate`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(avg_applied_rate)",
+         "displayName": "Avg applied rate %",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 3
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Avg applied rate %",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-cost",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(incremental_daily_cost)",
+           "expression": "MAX(`incremental_daily_cost`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(incremental_daily_cost)",
+         "displayName": "Extra daily cost (assumed balance)",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Extra daily cost (assumed balance)",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 8,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-quar",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(quarantined_rows)",
+           "expression": "MAX(`quarantined_rows`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(quarantined_rows)",
+         "displayName": "Quarantined rows",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Quarantined rows",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 10,
+      "y": 3,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "rates",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_rates",
+         "fields": [
+          {
+           "name": "pricing_date",
+           "expression": "`pricing_date`"
+          },
+          {
+           "name": "sum(avg_rate)",
+           "expression": "SUM(`avg_rate`)"
+          },
+          {
+           "name": "rate_type",
+           "expression": "`rate_type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "pricing_date",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(avg_rate)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Average rate %"
+        },
+        "color": {
+         "fieldName": "rate_type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "title": "Average savings rate: standard vs applied (%)",
+        "showTitle": true
+       },
+       "mark": {
+        "layout": "group"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 6,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "tariffs",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_tariff",
+         "fields": [
+          {
+           "name": "pricing_date",
+           "expression": "`pricing_date`"
+          },
+          {
+           "name": "sum(accounts)",
+           "expression": "SUM(`accounts`)"
+          },
+          {
+           "name": "tariff",
+           "expression": "`tariff`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "pricing_date",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(accounts)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "accounts"
+        },
+        "color": {
+         "fieldName": "tariff",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "title": "Savings accounts by applied tariff",
+        "showTitle": true
+       },
+       "mark": {
+        "layout": "stack"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 6,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "status",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_status",
+         "fields": [
+          {
+           "name": "pricing_date",
+           "expression": "`pricing_date`"
+          },
+          {
+           "name": "sum(accounts)",
+           "expression": "SUM(`accounts`)"
+          },
+          {
+           "name": "pricing_status",
+           "expression": "`pricing_status`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "pricing_date",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(accounts)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "accounts"
+        },
+        "color": {
+         "fieldName": "pricing_status",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "title": "How each account got its rate",
+        "showTitle": true
+       },
+       "mark": {
+        "layout": "stack"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 12,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "cost",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_cost",
+         "fields": [
+          {
+           "name": "pricing_date",
+           "expression": "`pricing_date`"
+          },
+          {
+           "name": "sum(incremental_daily_cost)",
+           "expression": "SUM(`incremental_daily_cost`)"
+          },
+          {
+           "name": "tariff",
+           "expression": "`tariff`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "pricing_date",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(incremental_daily_cost)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Incremental cost per day"
+        },
+        "color": {
+         "fieldName": "tariff",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "title": "Incremental daily cost of preferential rates, by tariff",
+        "showTitle": true
+       },
+       "mark": {
+        "layout": "stack"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 12,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "loans",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_loans",
+         "fields": [
+          {
+           "name": "pricing_date",
+           "expression": "`pricing_date`"
+          },
+          {
+           "name": "prod_id",
+           "expression": "`prod_id`"
+          },
+          {
+           "name": "product_name",
+           "expression": "`product_name`"
+          },
+          {
+           "name": "active_loans",
+           "expression": "`active_loans`"
+          },
+          {
+           "name": "avg_interest_rate",
+           "expression": "`avg_interest_rate`"
+          },
+          {
+           "name": "daily_interest_at_assumed_balance",
+           "expression": "`daily_interest_at_assumed_balance`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "pricing_date",
+          "displayName": "Date"
+         },
+         {
+          "fieldName": "prod_id",
+          "displayName": "Product"
+         },
+         {
+          "fieldName": "product_name",
+          "displayName": "Name"
+         },
+         {
+          "fieldName": "active_loans",
+          "displayName": "Active loans"
+         },
+         {
+          "fieldName": "avg_interest_rate",
+          "displayName": "Avg rate %"
+         },
+         {
+          "fieldName": "daily_interest_at_assumed_balance",
+          "displayName": "Daily interest (assumed)"
+         }
+        ]
+       },
+       "frame": {
+        "title": "Loans: interest rate by product",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 18,
+      "width": 7,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "acq",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_acq",
+         "fields": [
+          {
+           "name": "day",
+           "expression": "`day`"
+          },
+          {
+           "name": "sum(new_customers)",
+           "expression": "SUM(`new_customers`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "day",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(new_customers)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "New customers"
+        }
+       },
+       "frame": {
+        "title": "New customers per day (last 30 days)",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 7,
+      "y": 18,
+      "width": 5,
+      "height": 6
+     }
+    }
+   ]
+  },
+  {
+   "name": "quality",
+   "displayName": "Data quality",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "dq-header",
+      "multilineTextboxSpec": {
+       "lines": [
+        "# Data quality and reconciliation\n",
+        "\n",
+        "Every source row is either valid or quarantined with a reason. The checks below stop the pipeline if rows go missing between layers.\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-fail",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(failing_checks)",
+           "expression": "MAX(`failing_checks`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(failing_checks)",
+         "displayName": "Failing checks",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Failing checks",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-q2",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_kpi",
+         "fields": [
+          {
+           "name": "max(quarantined_rows)",
+           "expression": "MAX(`quarantined_rows`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "max(quarantined_rows)",
+         "displayName": "Quarantined rows",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 0
+          }
+         }
+        }
+       },
+       "frame": {
+        "title": "Quarantined rows",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "checks",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_checks",
+         "fields": [
+          {
+           "name": "severity",
+           "expression": "`severity`"
+          },
+          {
+           "name": "check_name",
+           "expression": "`check_name`"
+          },
+          {
+           "name": "expected",
+           "expression": "`expected`"
+          },
+          {
+           "name": "actual",
+           "expression": "`actual`"
+          },
+          {
+           "name": "passed",
+           "expression": "`passed`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "severity",
+          "displayName": "Severity"
+         },
+         {
+          "fieldName": "check_name",
+          "displayName": "Check"
+         },
+         {
+          "fieldName": "expected",
+          "displayName": "Expected"
+         },
+         {
+          "fieldName": "actual",
+          "displayName": "Actual"
+         },
+         {
+          "fieldName": "passed",
+          "displayName": "Passed"
+         }
+        ]
+       },
+       "frame": {
+        "title": "Reconciliation checks",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 5,
+      "width": 12,
+      "height": 7
+     }
+    },
+    {
+     "widget": {
+      "name": "recon",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_recon",
+         "fields": [
+          {
+           "name": "entity",
+           "expression": "`entity`"
+          },
+          {
+           "name": "bronze_rows",
+           "expression": "`bronze_rows`"
+          },
+          {
+           "name": "silver_rows",
+           "expression": "`silver_rows`"
+          },
+          {
+           "name": "valid_rows",
+           "expression": "`valid_rows`"
+          },
+          {
+           "name": "quarantined_rows",
+           "expression": "`quarantined_rows`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "entity",
+          "displayName": "Entity"
+         },
+         {
+          "fieldName": "bronze_rows",
+          "displayName": "Bronze"
+         },
+         {
+          "fieldName": "silver_rows",
+          "displayName": "Silver"
+         },
+         {
+          "fieldName": "valid_rows",
+          "displayName": "Valid"
+         },
+         {
+          "fieldName": "quarantined_rows",
+          "displayName": "Quarantined"
+         }
+        ]
+       },
+       "frame": {
+        "title": "Row counts by layer",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 12,
+      "width": 6,
+      "height": 7
+     }
+    },
+    {
+     "widget": {
+      "name": "changes",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_changes",
+         "fields": [
+          {
+           "name": "entity",
+           "expression": "`entity`"
+          },
+          {
+           "name": "sum(rows_count)",
+           "expression": "SUM(`rows_count`)"
+          },
+          {
+           "name": "change_type",
+           "expression": "`change_type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "entity",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "sum(rows_count)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Rows"
+        },
+        "color": {
+         "fieldName": "change_type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "title": "What each accepted row did",
+        "showTitle": true
+       },
+       "mark": {
+        "layout": "stack"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 12,
+      "width": 6,
+      "height": 7
+     }
+    },
+    {
+     "widget": {
+      "name": "wait",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_wait",
+         "fields": [
+          {
+           "name": "state",
+           "expression": "`state`"
+          },
+          {
+           "name": "acc_id",
+           "expression": "`acc_id`"
+          },
+          {
+           "name": "cust_id",
+           "expression": "`cust_id`"
+          },
+          {
+           "name": "first_seen_batch",
+           "expression": "`first_seen_batch`"
+          },
+          {
+           "name": "waited_batch_days",
+           "expression": "`waited_batch_days`"
+          },
+          {
+           "name": "grace_days",
+           "expression": "`grace_days`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "state",
+          "displayName": "State"
+         },
+         {
+          "fieldName": "acc_id",
+          "displayName": "Account"
+         },
+         {
+          "fieldName": "cust_id",
+          "displayName": "Customer"
+         },
+         {
+          "fieldName": "first_seen_batch",
+          "displayName": "First seen"
+         },
+         {
+          "fieldName": "waited_batch_days",
+          "displayName": "Waited (batch days)"
+         },
+         {
+          "fieldName": "grace_days",
+          "displayName": "Grace days"
+         }
+        ]
+       },
+       "frame": {
+        "title": "Accounts waiting for their customer (empty = none)",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 19,
+      "width": 12,
+      "height": 5
+     }
+    },
+    {
+     "widget": {
+      "name": "quar",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_quarantine",
+         "fields": [
+          {
+           "name": "entity",
+           "expression": "`entity`"
+          },
+          {
+           "name": "business_key",
+           "expression": "`business_key`"
+          },
+          {
+           "name": "quarantine_reason",
+           "expression": "`quarantine_reason`"
+          },
+          {
+           "name": "batch_date",
+           "expression": "`batch_date`"
+          },
+          {
+           "name": "line_no",
+           "expression": "`line_no`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "entity",
+          "displayName": "Entity"
+         },
+         {
+          "fieldName": "business_key",
+          "displayName": "Key"
+         },
+         {
+          "fieldName": "quarantine_reason",
+          "displayName": "Reason"
+         },
+         {
+          "fieldName": "batch_date",
+          "displayName": "Batch"
+         },
+         {
+          "fieldName": "line_no",
+          "displayName": "Line"
+         }
+        ]
+       },
+       "frame": {
+        "title": "Quarantined rows with reasons",
+        "showTitle": true
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 24,
+      "width": 12,
+      "height": 8
+     }
+    }
+   ]
+  }
+ ],
+ "uiSettings": {
+  "theme": {
+   "canvasBackgroundColor": {
+    "light": "#FCFCFC",
+    "dark": "#1F272D"
+   },
+   "widgetBackgroundColor": {
+    "light": "#FFFFFF",
+    "dark": "#11171C"
+   },
+   "widgetBorderColor": {
+    "light": "#E3E8EE",
+    "dark": "#11171C"
+   },
+   "fontColor": {
+    "light": "#11171C",
+    "dark": "#E8ECF0"
+   },
+   "selectionColor": {
+    "light": "#2272B4",
+    "dark": "#8ACAFF"
+   },
+   "visualizationColors": [
+    "#2272B4",
+    "#99DDB4",
+    "#FF7E5C",
+    "#4E5185",
+    "#FFA600",
+    "#DE5582",
+    "#1D425C"
+   ],
+   "widgetHeaderAlignment": "LEFT"
+  }
+ }
+}
